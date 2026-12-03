@@ -84,6 +84,11 @@ KAIROS_RATE_RETRIES = 3  # a 429 is waited out at most this often, then the stoc
 KAIROS_BACKOFF_S = 5.0  # first wait after a 429 that names none; doubles each time
 KAIROS_MAX_WAIT_S = 60.0  # the longest retry delay honored
 KAIROS_RETRY_CODES = {500, 502, 503, 504, 524, 529}  # tried once more, like Jev's
+# Kairos's price in dollars per million input tokens; its output tokens cost $0.
+# Source: Minara usage logs, Details column, "Standard $0.03 / $0/M" (input /
+# output per million tokens), read 2026-12-02. The scorecard's weekly cost line
+# prices the records' kairos_input_tokens with it.
+KAIROS_USD_PER_M_INPUT = 0.03
 TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")  # an error type, code or request id
 MAX_MESSAGE = 200  # characters of a Kairos error message kept
 

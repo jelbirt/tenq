@@ -101,32 +101,40 @@ the daily record, and each finished score goes into a permanent ledger,
 `runs/daily/scores/<version>.json`. Changing any setting means a new version and a new ledger.
 
 On the last session of each week the daily email opens with a scorecard. Its first line says
-which method is ahead so far and by how much, from the first finished pair on, even when the
-lead may be luck. The next line says how big a gap luck alone could give at this point (a 90%
-range), or that the lead is settled. A lead can settle only after 13 weeks are scored, and only
-when it is at least 2.4 standard errors wide: stricter than the one-look range, because the
-card is read every week and each look is another chance for luck to pass; a lead between the
+which of Jev and Opus is ahead so far and by how much, from the first finished pair on, even
+when the lead may be luck. The next line says how big a gap luck alone could give at this point
+(a 90% range), or that the lead is settled. A lead can settle only after 13 weeks are scored,
+and only when it is at least 2.4 standard errors wide: stricter than the one-look range, because
+the card is read every week and each look is another chance for luck to pass; a lead between the
 two gets a line saying so. A settled lead can fall back to not settled in a later week. The
-range adds up each call's daily moves by calendar day, so stocks moving together on the same
-day and calls held for weeks are each counted once. After that the card shows each method next
-to simple baselines (always Hold, always Buy, buy last month's winners, and the same calls
-shuffled across stocks), the days the two disagreed, how many calls are still open and the
-week's cost. It also shows how well each method ordered the stocks each day: Jev by its rules
-score, and Opus by its lean, a number from -1 to +1 it gives with each call (over the calls
-that have one, on a day where at least 5 and at least 80% of its calls do; otherwise by call weight times confidence, and
-the card says on how many days the lean was used). A lean that points against its own call is
-dropped and the call stands. Only the full daily records count; check runs
-never do. The scorecard never holds back the email: if it fails, the email says so and goes
-out. `uv run python -m tenq.scorecard` prints the current card without saving anything: only
-the daily workflow writes the ledger.
+range adds up each call's daily moves by calendar day, so stocks moving together on the same day
+and calls held for weeks are each counted once. After that the card shows each method next to
+simple baselines (always Hold, always Buy, buy last month's winners, and the same calls shuffled
+across stocks), the days Jev and Opus disagreed, how many calls are still open and the week's
+cost (Kairos's at Minara's price of $0.03 per million input tokens; its output tokens are free).
+It also shows how well each method ordered the stocks each day: Jev and Kairos by their rules
+scores, and Opus by its lean, a number from -1 to +1 it gives with each call (over the calls
+that have one, on a day where at least 5 and at least 80% of its calls do; otherwise by call
+weight times confidence, and the card says on how many days the lean was used). A lean that
+points against its own call is dropped and the call stands. Only the full daily records count;
+check runs never do. The scorecard never holds back the email: if it fails, the email says so
+and goes out. `uv run python -m tenq.scorecard` prints the current card without saving anything:
+only the daily workflow writes the ledger.
 
-The card also checks the screen, on prices alone. Check 1: do the stocks that pass move more,
-up or down against QQQ over the 20 sessions, than those left out that day? Check 2: are Jev's
-and Opus's calls better on the screen's picks than on the random draw from the same day? Both
-compare stocks screened on the same day, then average over days, and both are judged on the
-newest screen version only: a new screen picks for new reasons, so its days are not pooled with
-an older one's, and the card says how many earlier stock-days it left out (in a week check 1
-could not be made, how many earlier calls check 2 left out).
+Kairos's calls are scored the same way, from its first record (2026-11-19), so its first calls
+finish on 2026-12-18. The card sets Kairos against Jev and against Opus on the calls each pair
+both made, with the same math and the same settle rule as Jev against Opus: who is ahead so far,
+the 90% luck range, whether the lead is settled and the days the two disagreed. All three
+methods are compared on equal terms over time, to find which does best and why. Jev against
+Opus stays the card's first lines.
+
+The card also checks the screen, on prices alone. Check 1: do the stocks that pass move more, up
+or down against QQQ over the 20 sessions, than those left out that day? Check 2: are Jev's,
+Opus's and Kairos's calls better on the screen's picks than on the random draw from the same
+day? Both compare stocks screened on the same day, then average over days, and both are judged
+on the newest screen version only: a new screen picks for new reasons, so its days are not
+pooled with an older one's, and the card says how many earlier stock-days it left out (in a week
+check 1 could not be made, how many earlier calls check 2 left out).
 
 `uv run python -m tenq.replay` replays the baselines (always Hold, always Buy, last month's
 winners) over the last 3 years of prices ([replay.py](src/tenq/replay.py)), scored exactly as a
