@@ -14,8 +14,10 @@ from test_daily import Outbox, _ctx, _no_trace
 import tenq.scorecard
 from tenq.daily import main as daily_main
 from tenq.daily_email import render
+from tenq.jev import KAIROS_USD_PER_M_INPUT
 from tenq.prices import BENCHMARK, Bar, Prices
 from tenq.scorecard import (
+    KAIROS_NOT_FINAL,
     _lead_lines,
     _luck_lines,
     _verdict,
@@ -23,7 +25,10 @@ from tenq.scorecard import (
     current_screen,
     daily_records,
     day_totals,
+    disagreements,
+    kairos_paired,
     last_session_of_week,
+    ledger_path,
     left_out,
     lines,
     load_config,
@@ -155,6 +160,9 @@ def _stock(
     confidence: float = 0.6,
     momentum: float | None = 0.02,
     vol: float | None = 0.4,
+    kairos: str | None = None,
+    kairos_score: float = 0.4,
+    kairos_rules: str = "rules-v9",
 ) -> dict[str, Any]:
     numbers = []
     if momentum is not None:
@@ -169,6 +177,13 @@ def _stock(
     }
     if jev:
         out["call"] = {"call": jev, "score": score, "confidence": 0.5}
+    if kairos:
+        out["kairos_call"] = {
+            "call": kairos,
+            "score": kairos_score,
+            "confidence": 0.5,
+            "version": kairos_rules,
+        }
     return out
 
 
@@ -1674,3 +1689,246 @@ def test_one_rules_version_needs_no_line(tmp_path: Path) -> None:
     card = _card(tmp_path, _record())
     assert len(card["jev_rules"]) == 1
     assert not any(t.startswith("Jev's rules among") for t in lines(card))
+
+
+# --- Kairos ---------------------------------------------------------------------
+
+
+def test_a_row_carries_all_three_calls_and_kairos_rules_score() -> None:
+    [made] = calls_from(_record("2026-11-05", MADE, _stock(kairos="Sell", kairos_score=-0.35)))
+    assert (made.jev, made.opus, made.kairos) == ("Buy", "Short", "Sell")
+    assert (made.jev_score, made.kairos_score) == (0.3, -0.35)
+    assert made.versions == {"call_prompt": "call-v11", "kairos_rules": "rules-v9"}
+    [none] = calls_from(_record())
+    assert (none.kairos, none.kairos_score) == (None, None)
+    assert "kairos_rules" not in none.versions
+
+
+def test_the_card_scores_kairos_the_same_way_beside_jev_and_opus(tmp_path: Path) -> None:
+    card = _card(tmp_path, _record("2026-11-05", MADE, _stock(kairos="Sell")))
+    # CRWD beat QQQ by 8 points: Jev's Buy +8%, Opus's Short -8%, Kairos's Sell -4%
+    k = card["methods"]["kairos"]
+    assert (k["calls"], k["bets"], k["hit_rate"]) == (1, 1, 0.0)
+    assert k["mean"] == pytest.approx(-0.04)
+    assert k["by_sell_weight"] == {
+        "0.25": pytest.approx(-0.02),
+        "0.5": pytest.approx(-0.04),
+        "1": pytest.approx(-0.08),
+    }
+    assert k["mean_scaled"] == pytest.approx(-0.04 / (0.4 * (20 / 252) ** 0.5))
+    vs_jev, vs_opus = card["kairos_paired"]["jev"], card["kairos_paired"]["opus"]
+    assert (vs_jev["leader"], vs_jev["mean"]) == ("Jev", pytest.approx(-0.12))
+    assert (vs_opus["leader"], vs_opus["mean"]) == ("Kairos", pytest.approx(0.04))
+    assert card["kairos_disagreements"] == {
+        "jev": {"count": 1, "kairos": pytest.approx(-0.04), "jev": pytest.approx(0.08)},
+        "opus": {"count": 1, "kairos": pytest.approx(-0.04), "opus": pytest.approx(-0.08)},
+    }
+    assert card["kairos_rules"] == {"rules-v9": 1}
+    text = lines(card)
+    assert (
+        "Kairos: mean -4.00% a call over 1 (right on 0% of 1 non-Hold calls); ranking n/a; "
+        "shuffled -4.00%; per unit of risk -0.35; with Sell weighted 0.25 -2.00%, "
+        "0.5 -4.00%, 1 -8.00%."
+    ) in text
+    # the same math as Jev against Opus: the luck range scales with the weight gap
+    # (2 for Buy against Short, 1.5 for Sell against Buy, 0.5 for Sell against Short)
+    luck = card["paired"]["luck"]
+    assert vs_jev["luck"] == pytest.approx(luck * 0.75)
+    assert vs_opus["luck"] == pytest.approx(luck * 0.25)
+    assert (
+        "Kairos against Jev, ahead so far: Jev, by 12.00% a recommendation over 1 pair(s) "
+        "in 1 week(s); 9 times in 10, luck alone gives a gap between -19.35% and +19.35% "
+        "at this point."
+    ) in text
+    assert "Where Kairos and Jev disagreed (1): Kairos -4.00%, Jev +8.00% a call." in text
+    assert (
+        "Kairos against Opus, ahead so far: Kairos, by 4.00% a recommendation over 1 "
+        "pair(s) in 1 week(s); 9 times in 10, luck alone gives a gap between -6.45% and "
+        "+6.45% at this point."
+    ) in text
+    assert "Where Kairos and Opus disagreed (1): Kairos -4.00%, Opus -8.00% a call." in text
+    assert KAIROS_NOT_FINAL in text
+    assert not any(t.startswith("Kairos's rules") for t in text)  # one version: no mix
+
+
+def test_kairos_is_ranked_by_its_rules_score_and_a_row_without_one_is_not() -> None:
+    rows = [
+        {"day": "2026-11-05", "kairos": "Hold", "kairos_score": v, "excess": i}
+        for i, v in enumerate([-0.4, -0.2, 0.0, 0.1, 0.3])
+    ]
+    assert rank_ic(rows, "kairos", CFG) == pytest.approx(1.0)
+    old = [{k: v for k, v in r.items() if k != "kairos_score"} for r in rows]
+    assert rank_ic(old, "kairos", CFG) is None
+
+
+def test_a_mix_of_kairos_rules_is_named(tmp_path: Path) -> None:
+    card = _card(tmp_path, _record("2026-11-05", MADE, _stock(kairos="Buy")))
+    card["kairos_rules"] = {"rules-v9": 5, "rules-v8": 3}
+    assert "Kairos's rules among the scored calls: rules-v8 3, rules-v9 5." in lines(card)
+
+
+def test_a_stock_only_kairos_called_is_scored_for_kairos_alone(tmp_path: Path) -> None:
+    record = _record("2026-11-05", MADE, _stock(jev=None, opus=None, kairos="Buy"))
+    [made] = calls_from(record)
+    assert (made.jev, made.opus, made.kairos) == (None, None, "Buy")
+    card = _card(tmp_path, record)
+    assert card["scored"] == 1
+    assert card["methods"]["kairos"]["mean"] == pytest.approx(0.08)
+    assert card["methods"]["jev"]["calls"] == card["methods"]["opus"]["calls"] == 0
+    assert card["paired"]["pairs"] == 0
+    assert [p["pairs"] for p in card["kairos_paired"].values()] == [0, 0]
+    text = lines(card)
+    assert text[0] == "Ahead so far: no recommendation both made has finished yet."
+    assert any(t.startswith("Kairos: mean +8.00% a call over 1 ") for t in text)
+    assert not any(t.startswith(("Jev: ", "Opus: ")) for t in text)
+    assert "Kairos against Jev: no recommendation both made has finished yet." in text
+    assert KAIROS_NOT_FINAL not in text
+
+
+def test_ledger_rows_written_before_kairos_stay_as_they_are_and_read_as_no_call(
+    tmp_path: Path,
+) -> None:
+    _save(tmp_path, _record("2026-11-05", MADE, _stock(kairos="Buy")))
+    scorecard(tmp_path, EXIT, CFG, _fetcher(_prices()), save=True)
+    path = ledger_path(tmp_path, CFG)
+    data = json.loads(path.read_text())
+    for row in data["rows"].values():  # as a row written before this change
+        del row["kairos"], row["kairos_score"]
+        del row["versions"]["kairos_rules"]
+    path.write_text(json.dumps(data))
+    card = scorecard(tmp_path, EXIT + timedelta(days=7), CFG, _fetcher(_prices()), save=True)
+    assert json.loads(path.read_text()) == data  # never rewritten, Kairos or not
+    assert card["scored"] == 1 and card["methods"]["jev"]["mean"] == pytest.approx(0.08)
+    assert card["methods"]["kairos"]["calls"] == 0 and card["kairos_rules"] == {}
+    assert [p["pairs"] for p in card["kairos_paired"].values()] == [0, 0]
+    assert "Kairos against Opus: no recommendation both made has finished yet." in lines(card)
+
+
+def test_kairos_leads_are_never_settled_however_many_weeks_or_wide_the_gap(
+    tmp_path: Path,
+) -> None:
+    # Kairos buys, Jev and Opus hold: Kairos is ahead of both by about 5% a call
+    rows = [r | {"kairos": "Buy", "kairos_score": 0.5, "jev": "Hold"} for r in _skilled(20, 0.05)]
+    assert paired(rows, CFG, "kairos", "jev")["settled"] == "Kairos"  # it would, if allowed
+    kp = kairos_paired(rows, CFG)
+    for p in kp.values():
+        assert p["weeks"] == 20 and p["weeks"] > CFG.weeks_first_verdict
+        assert p["leader"] == "Kairos" and abs(p["mean"]) > 10 * (p["luck"] or 1)
+        assert p["settled"] is None and p["bar"] is None
+    card = _card(tmp_path, _record())
+    card["kairos_paired"] = kp
+    card["kairos_disagreements"] = {m: disagreements(rows, CFG, "kairos", m) for m in kp}
+    said = [t for t in lines(card) if "Kairos" in t and not t.startswith("This week's cost")]
+    assert said[0].startswith("Kairos against Jev, ahead so far: Kairos, by ")
+    assert "over 400 pair(s) in 20 week(s); 9 times in 10, luck alone gives a gap" in said[0]
+    assert said[2].startswith("Kairos against Opus, ahead so far: Kairos, by ")
+    assert said[-1] == KAIROS_NOT_FINAL and len(said) == 5
+    for t in said:
+        assert not any(w in t.lower() for w in ("settle", "winner", "won"))
+
+
+def _three(runs: Path, kairos: bool) -> dict[str, Any]:
+    calls = {
+        "PICK": ("Buy", "Short", "Sell"),
+        "DRAW": ("Sell", "Buy", "Buy"),
+        "HELD": ("Hold", "Hold", "Short"),
+        "CALM": ("Buy", "Hold", None),
+        "CUT": ("Short", "Sell", "Hold"),
+    }
+    stocks = [
+        _stock(t, jev=j, opus=o, kairos=k if kairos else None) for t, (j, o, k) in calls.items()
+    ]
+    _save(runs, _record("2026-11-05", MADE, *stocks))
+    return scorecard(runs, EXIT, CFG, _fetcher(_many()), save=False)
+
+
+def test_kairos_leaves_jev_against_opus_as_it_was(tmp_path: Path) -> None:
+    plain, three = _three(tmp_path / "plain", False), _three(tmp_path / "three", True)
+    assert three["methods"]["kairos"]["calls"] == 4
+    for key in ("scored", "paired", "disagreements", "baselines", "call_prompts", "jev_rules"):
+        assert three[key] == plain[key], key
+    for m in ("jev", "opus"):
+        assert three["methods"][m] == plain["methods"][m]
+    assert set(three["paired"]) == {
+        "pairs", "differ", "weeks", "days", "mean", "se", "luck", "bar", "leader", "settled",
+    }  # fmt: skip
+    assert set(three["disagreements"]) == {"count", "jev", "opus"}
+
+    def jev_and_opus(card: dict[str, Any]) -> list[str]:
+        return [t for t in lines(card) if "Kairos" not in t]
+
+    assert jev_and_opus(three) == jev_and_opus(plain)
+    assert lines(three)[:2] == lines(plain)[:2]
+    assert lines(three)[0].startswith("Ahead so far: Jev, by ")
+
+
+def test_the_cost_line_prices_kairos_input_tokens(tmp_path: Path) -> None:
+    assert KAIROS_USD_PER_M_INPUT == 0.03  # Minara: $0.03 a million in, $0 out
+    tokens: dict[str, Any] = {
+        "2026-11-27": 1_900_000,  # last week: not this week's cost
+        "2026-11-30": 1_950_000,
+        "2026-12-01": 1_650_000,
+        "2026-12-02": None,  # no Kairos that day
+        "2026-12-03": True,  # not a count
+    }
+    records = []
+    for day, n in tokens.items():
+        made = datetime.fromisoformat(f"{day}T11:55:00+00:00")
+        extra = {} if n is None else {"kairos_input_tokens": n}
+        records.append(_record(day, made, **extra))
+    card = _card(tmp_path, *records)
+    w = card["this_week"]
+    assert (w["days"], w["kairos_input_tokens"]) == (4, 3_600_000)
+    assert w["kairos_usd"] == pytest.approx(0.108)
+    assert lines(card)[-1] == (
+        "This week's cost: Jev $0.12 over 4 day(s); Kairos $0.11; Opus 8 Claude runs on "
+        "the subscription (4 calls, 4 whys)."
+    )
+
+
+def test_before_any_call_finishes_kairos_shows_only_in_the_cost(tmp_path: Path) -> None:
+    record = _record("2026-11-05", MADE, _stock(kairos="Buy"), kairos_input_tokens=1_000_000)
+    card = _card(tmp_path, record, today=EXIT - timedelta(days=1))
+    assert card["methods"]["kairos"]["calls"] == 0
+    assert [p["pairs"] for p in card["kairos_paired"].values()] == [0, 0]
+    text = lines(card)
+    assert "No call has finished its 20 sessions yet." in text
+    assert [t for t in text if "Kairos" in t] == [text[-1]]
+    assert "; Kairos $0.00; " in text[-1]  # the record is from an earlier week
+
+
+def test_with_jev_and_opus_scored_but_no_kairos_call_finished(tmp_path: Path) -> None:
+    card = _card(tmp_path, _record())
+    k = card["methods"]["kairos"]
+    assert (k["calls"], k["mean"], k["hit_rate"]) == (0, None, None)
+    text = lines(card)
+    said = [t for t in text if "Kairos" in t and not t.startswith("This week's cost")]
+    assert said == [
+        "Kairos against Jev: no recommendation both made has finished yet.",
+        "Kairos against Opus: no recommendation both made has finished yet.",
+    ]
+    assert "; Kairos $0.00; " in text[-1]
+
+
+def test_an_older_card_without_kairos_keys_still_reads(tmp_path: Path) -> None:
+    card = _card(tmp_path, _record())
+    for key in ("kairos_paired", "kairos_disagreements", "kairos_rules"):
+        del card[key]
+    del card["this_week"]["kairos_usd"]
+    text = lines(card)
+    assert not any("Kairos against" in t for t in text)
+    assert "; Kairos $0.00; " in text[-1]
+
+
+def test_check_2_sets_kairos_calls_on_the_picks_against_the_draw(tmp_path: Path) -> None:
+    record = _record(
+        "2026-11-05", MADE, _stock("PICK", kairos="Sell"), _stock("DRAW", kairos="Sell"),
+        screen=_screen(),
+    )  # fmt: skip
+    _save(tmp_path, record)
+    card = _screen_card(tmp_path, save=False)
+    c = card["screen"]["calls"]["kairos"]
+    # Sell weighs -0.5: PICK +10% is -5%, DRAW +2% is -1%
+    assert (c["picks"], c["draw"]) == (1, 1)
+    assert c["gap"] == pytest.approx(-0.04)
+    assert any(t.startswith("Screen check 2, are Kairos's calls better") for t in lines(card))

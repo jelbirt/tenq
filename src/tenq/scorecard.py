@@ -26,6 +26,17 @@ McPherson and Rowe 1969). Beside them: what holding, buying everything, buying
 last month's winners and a shuffled version of each method's own calls would
 have scored.
 
+Kairos is scored the same way as Jev and Opus, from its first record
+(2026-11-19) on, and ranked by its rules score as Jev is. It is set against
+Jev and against Opus on the calls each pair both made, with the same math:
+who is ahead so far and the 90% luck range. Those two leads are never
+settled, at any week count or gap (Jake's decision of 2026-12-02): one
+comparison read weekly keeps the chance of luck crowning a leader to about
+1 in 10, three would raise it to as much as 3 in 10, and raising the bar
+would mean new settings and a new ledger. Jev against Opus stays the one
+comparison that can settle. A row written before Kairos was scored has no
+Kairos fields and counts as Kairos having made no call.
+
 The screen gets two checks of its own, on days it chose the stocks (not on a
 watchlist day or a day it failed). Both set each day's stocks only against the
 same day's, then average over the days, so a busy day (many stocks pass, all
@@ -74,6 +85,7 @@ import holidays
 import yaml
 
 from tenq.config import REPO_ROOT
+from tenq.jev import KAIROS_USD_PER_M_INPUT
 from tenq.prices import BENCHMARK, MARKET_TZ, Bar, Prices, YahooPrices, fetch
 
 log = logging.getLogger(__name__)
@@ -83,7 +95,15 @@ SCORES_DIR = "scores"
 DAY_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 SESSION_OPENS = clock(9, 30)
 CALLS = ("Buy", "Hold", "Sell", "Short")
-METHODS = {"jev": "Jev", "opus": "Opus"}
+METHODS = {"jev": "Jev", "opus": "Opus", "kairos": "Kairos"}
+# The methods whose calls come from the rules: each is ranked by its rules score.
+RULES_SCORED = ("jev", "kairos")
+# Kairos is set against each of these on the calls both made. Jake decided on
+# 2026-12-02 that these two leads are shown but never settled, at any week
+# count or gap: the settle bar keeps the chance of luck crowning a leader to
+# about 1 in 10 for one comparison read weekly, and with three comparisons
+# that rises to as much as 3 in 10. Only Jev against Opus can settle.
+KAIROS_AGAINST = ("jev", "opus")
 # The screen's result key for each group, in the order a ticker is looked up.
 # Check 1 sets the stocks that passed against those that did not; check 2 sets
 # the calls on the picks against the calls on the random draw.
@@ -226,7 +246,9 @@ def planned_exit(entry: date, sessions: int) -> date:
 
 @dataclass(frozen=True)
 class Made:
-    """One stock on one day: both methods' calls and what code knew then."""
+    """One stock on one day: the three methods' calls and what code knew then.
+    A row written before Kairos was scored has no Kairos fields; it is read
+    as Kairos having made no call."""
 
     day: date
     made_at: datetime
@@ -240,6 +262,8 @@ class Made:
     volatility: float | None  # its annualised volatility over those sessions
     versions: dict[str, str]
     group: str | None = None  # the screen's group that day (SCREEN_GROUPS); None: no screen
+    kairos: str | None = None  # Kairos's call: its answers, through the same rules as Jev's
+    kairos_score: float | None = None  # the rules' score behind Kairos's call
 
 
 def _number(pack: Any, wanted: str) -> float | None:
@@ -328,10 +352,12 @@ def calls_from(record: dict[str, Any]) -> list[Made]:
     for s in record.get("stocks") or []:
         call = s.get("call") or {}
         opus = s.get("opus") or {}
+        kc = s.get("kairos_call") or {}
         jev, own = _call(call.get("call")), _call(opus.get("call"))
+        kairos = _call(kc.get("call"))
         if own == "Short" and old_short:
             own = None  # see left_out: the card names it
-        if jev is None and own is None:
+        if jev is None and own is None and kairos is None:
             continue
         t = s["ticker"]
         out.append(
@@ -346,8 +372,13 @@ def calls_from(record: dict[str, Any]) -> list[Made]:
                 opus_lean=_finite(opus.get("lean")) if own else None,
                 momentum=_number(s.get("pack"), f"px:{t}:excess_20d"),
                 volatility=_number(s.get("pack"), f"px:{t}:vol_20d"),
-                versions=versions,
+                # the rules version behind Kairos's call, named on the card as Jev's is
+                versions=versions | {"kairos_rules": str(kc.get("version", "?"))}
+                if kairos
+                else versions,
                 group=groups.get(t),
+                kairos=kairos,
+                kairos_score=_finite(kc.get("score")) if kairos else None,
             )
         )
     return out
@@ -621,10 +652,11 @@ def spearman(xs: Sequence[float], ys: Sequence[float]) -> float | None:
 
 
 def _signed(row: dict[str, Any], method: str, cfg: ScoreConfig, lean: bool) -> float | None:
-    """How strongly a method leaned, for ranking: Jev's rules score; Opus's own
-    lean when `lean`, otherwise its call weight times its confidence."""
-    if method == "jev":
-        v = row.get("jev_score")
+    """How strongly a method leaned, for ranking: Jev's or Kairos's rules
+    score; Opus's own lean when `lean`, otherwise its call weight times its
+    confidence."""
+    if method in RULES_SCORED:
+        v = row.get(f"{method}_score")
         return float(v) if isinstance(v, int | float) else None
     if lean:
         return _finite(row.get("opus_lean"))
@@ -743,7 +775,8 @@ def _week(day: str) -> str:
 
 
 def _by_day(pairs: Sequence[tuple[float, dict[str, Any]]]) -> list[float]:
-    """The Jev less Opus gap of every paired call, added up by calendar day:
+    """The gap (first less second, see `paired`) of every paired call, added
+    up by calendar day:
     a call's weight gap times each of its daily moves, on the QQQ session the
     move was measured on (stored with it, so a later calendar never moves a
     written row). A row without usable moves puts its whole excess on its exit
@@ -790,15 +823,24 @@ def standard_error(by_day: Sequence[float], pairs: int, carry: int) -> float | N
     return math.sqrt(max(spread, 0.0) * m / (m - 1)) / pairs
 
 
-def paired(rows: Sequence[dict[str, Any]], cfg: ScoreConfig) -> dict[str, Any]:
-    """Jev less Opus on the calls both made: the gap so far, who leads, the
-    gap luck alone could give (a 90% range around zero) and, once enough weeks
-    are scored, whether the lead is settled. A gap that rounds to 0.00% on the
-    card has no leader."""
+def paired(
+    rows: Sequence[dict[str, Any]],
+    cfg: ScoreConfig,
+    first: str = "jev",
+    second: str = "opus",
+    *,
+    settles: bool = True,
+) -> dict[str, Any]:
+    """`first` less `second` (Jev less Opus unless told otherwise) on the calls
+    both made: the gap so far, who leads, the gap luck alone could give (a 90%
+    range around zero) and, once enough weeks are scored, whether the lead is
+    settled. A gap that rounds to 0.00% on the card has no leader. Without
+    `settles` the lead is never settled and there is no settle bar: see
+    KAIROS_AGAINST."""
     pairs = [
-        (cfg.weights[r["jev"]] - cfg.weights[r["opus"]], r)
+        (cfg.weights[r[first]] - cfg.weights[r[second]], r)
         for r in rows
-        if r.get("jev") and r.get("opus")
+        if r.get(first) and r.get(second)
     ]
     weeks = len({_week(r["day"]) for _, r in pairs})
     mean = _mean([dw * r["excess"] for dw, r in pairs])
@@ -813,22 +855,32 @@ def paired(rows: Sequence[dict[str, Any]], cfg: ScoreConfig) -> dict[str, Any]:
         "mean": mean,
         "se": se,
         "luck": None if not se else t95(len(by_day) - 1) * se,
-        "bar": None if not se else cfg.settled_bar * se,
-        "leader": None if level else ("Jev" if (mean or 0.0) > 0 else "Opus"),
+        "bar": None if not se or not settles else cfg.settled_bar * se,
+        "leader": None if level else METHODS[first if (mean or 0.0) > 0 else second],
         "settled": None,
     }
     enough = weeks >= cfg.weeks_first_verdict
-    if out["leader"] and se and enough and abs(mean or 0.0) >= cfg.settled_bar * se:
+    if settles and out["leader"] and se and enough and abs(mean or 0.0) >= cfg.settled_bar * se:
         out["settled"] = out["leader"]
     return out
 
 
-def disagreements(rows: Sequence[dict[str, Any]], cfg: ScoreConfig) -> dict[str, Any]:
-    differ = [r for r in rows if r.get("jev") and r.get("opus") and r["jev"] != r["opus"]]
+def kairos_paired(rows: Sequence[dict[str, Any]], cfg: ScoreConfig) -> dict[str, dict[str, Any]]:
+    """Kairos against each method in KAIROS_AGAINST, as `paired` sets Jev
+    against Opus, but never settled and with no settle bar."""
+    return {m: paired(rows, cfg, "kairos", m, settles=False) for m in KAIROS_AGAINST}
+
+
+def disagreements(
+    rows: Sequence[dict[str, Any]], cfg: ScoreConfig, first: str = "jev", second: str = "opus"
+) -> dict[str, Any]:
+    """Each method's mean score a call on the stock-days the two made different
+    calls, keyed by method (Jev and Opus unless told otherwise)."""
+    differ = [r for r in rows if r.get(first) and r.get(second) and r[first] != r[second]]
     return {
         "count": len(differ),
-        "jev": _mean([cfg.weights[r["jev"]] * r["excess"] for r in differ]),
-        "opus": _mean([cfg.weights[r["opus"]] * r["excess"] for r in differ]),
+        first: _mean([cfg.weights[r[first]] * r["excess"] for r in differ]),
+        second: _mean([cfg.weights[r[second]] * r["excess"] for r in differ]),
     }
 
 
@@ -1057,16 +1109,29 @@ def screen_check(
 
 
 def _costs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The week's spend. Kairos's is its input tokens at Minara's price (its
+    output tokens cost nothing); a day without Kairos adds nothing."""
     jev_cost = 0.0
     calls = whys = 0
     days = 0
+    kairos_tokens = 0
     for r in records:
         days += 1
         jev_cost += float(r.get("jev_cost") or 0.0)
+        tokens = r.get("kairos_input_tokens")
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+            kairos_tokens += tokens
         for s in r.get("stocks") or []:
             calls += 1 if (s.get("opus") or {}).get("agent") else 0
             whys += 1 if (s.get("why") or {}).get("agent") else 0
-    return {"days": days, "jev_usd": jev_cost, "opus_calls": calls, "opus_whys": whys}
+    return {
+        "days": days,
+        "jev_usd": jev_cost,
+        "kairos_input_tokens": kairos_tokens,
+        "kairos_usd": kairos_tokens * KAIROS_USD_PER_M_INPUT / 1_000_000,
+        "opus_calls": calls,
+        "opus_whys": whys,
+    }
 
 
 def scorecard(
@@ -1089,9 +1154,11 @@ def scorecard(
         if date.fromisoformat(r["day"]).isocalendar()[:2] == today.isocalendar()[:2]
     ]
     # Which prompt made each scored Opus call, and which rules made each scored
-    # Jev call, so a mix of versions is named rather than read as one method
+    # Jev or Kairos call, so a mix of versions is named rather than read as one
+    # method
     versions: dict[str, int] = {}
     rules: dict[str, int] = {}
+    kairos_rules: dict[str, int] = {}
     for r in scored:
         made = r.get("versions") or {}
         if r.get("opus"):
@@ -1100,6 +1167,9 @@ def scorecard(
         if r.get("jev"):
             v = str(made.get("rules", "?"))
             rules[v] = rules.get(v, 0) + 1
+        if r.get("kairos"):
+            v = str(made.get("kairos_rules", "?"))
+            kairos_rules[v] = kairos_rules.get(v, 0) + 1
     return {
         "as_of": today.isoformat(),
         "version": cfg.version,
@@ -1120,9 +1190,14 @@ def scorecard(
         "methods": {m: method_numbers(scored, m, cfg) for m in METHODS},
         "paired": paired(scored, cfg),
         "disagreements": disagreements(scored, cfg),
+        "kairos_paired": kairos_paired(scored, cfg),
+        "kairos_disagreements": {
+            m: disagreements(scored, cfg, "kairos", m) for m in KAIROS_AGAINST
+        },
         "baselines": baselines(scored),
         "call_prompts": versions,
         "jev_rules": rules,
+        "kairos_rules": kairos_rules,
         "left_out": [x for r in records for x in left_out(r)],
         "screen": screen_check(
             runs, today, cfg, scored, prices, save=save, current=current_screen(records)
@@ -1151,13 +1226,7 @@ def _lead_lines(p: dict[str, Any], first: int) -> list[str]:
     if not p["pairs"]:
         return ["Ahead so far: no recommendation both made has finished yet."]
     gap = abs(p["mean"] or 0.0)
-    if p["leader"]:
-        lead = f"{p['leader']}, by {gap * 100:.2f}% a recommendation"
-    elif p.get("differ"):
-        lead = "neither, level (under 0.01% apart)"
-    else:
-        lead = "neither, level"
-    out = [f"Ahead so far: {lead} over {p['pairs']} pair(s) in {p['weeks']} week(s)."]
+    out = [f"Ahead so far: {_ahead(p)} over {p['pairs']} pair(s) in {p['weeks']} week(s)."]
     if p["settled"]:
         out.append(
             f"Settled: {p['settled']} ahead (a gap this size is unlikely to be luck, "
@@ -1188,6 +1257,44 @@ def _lead_lines(p: dict[str, Any], first: int) -> list[str]:
                 f"a lead settles only at {bar * 100:.2f}%{wait}."
             )
     return out
+
+
+def _ahead(p: dict[str, Any]) -> str:
+    """Who is ahead in a pair, as `_lead_lines` says it."""
+    if p["leader"]:
+        return f"{p['leader']}, by {abs(p['mean'] or 0.0) * 100:.2f}% a recommendation"
+    return "neither, level (under 0.01% apart)" if p.get("differ") else "neither, level"
+
+
+# shown once a Kairos comparison has a finished pair; see KAIROS_AGAINST
+KAIROS_NOT_FINAL = (
+    "Kairos's leads are for watching only: they are never called final, at any week "
+    "count or gap, since with three comparisons read every week luck alone would too "
+    "often make a lead look real."
+)
+
+
+def _kairos_lines(p: dict[str, Any], other: str) -> list[str]:
+    """Kairos against `other` (a method's name) in one line: who is ahead so
+    far and how big a gap luck alone could give. Never whether the lead is
+    final: see KAIROS_AGAINST."""
+    head = f"Kairos against {other}"
+    if not p["pairs"]:
+        return [f"{head}: no recommendation both made has finished yet."]
+    if not p.get("differ"):
+        luck = "the two have not disagreed on a finished call yet"
+    elif p["luck"] is None:
+        luck = "too few days scored to size luck yet"
+    else:
+        size = p["luck"] * 100
+        luck = (
+            f"9 times in 10, luck alone gives a gap between -{size:.2f}% and "
+            f"+{size:.2f}% at this point"
+        )
+    return [
+        f"{head}, ahead so far: {_ahead(p)} over {p['pairs']} pair(s) in "
+        f"{p['weeks']} week(s); {luck}."
+    ]
 
 
 def _size(x: Any) -> str:
@@ -1365,12 +1472,28 @@ def lines(card: dict[str, Any]) -> list[str]:
                 f"Where they disagreed ({d['count']}): Jev {_pct(d['jev'])}, "
                 f"Opus {_pct(d['opus'])} a call."
             )
+        kp, kd = card.get("kairos_paired") or {}, card.get("kairos_disagreements") or {}
+        for m in KAIROS_AGAINST:
+            if m not in kp:
+                continue
+            out += _kairos_lines(kp[m], METHODS[m])
+            d = kd.get(m) or {}
+            if d.get("count"):
+                out.append(
+                    f"Where Kairos and {METHODS[m]} disagreed ({d['count']}): Kairos "
+                    f"{_pct(d['kairos'])}, {METHODS[m]} {_pct(d[m])} a call."
+                )
+        if any(p.get("pairs") for p in kp.values()):
+            out.append(KAIROS_NOT_FINAL)
         if len(card["call_prompts"]) > 1:
             mix = ", ".join(f"{v} {n}" for v, n in sorted(card["call_prompts"].items()))
             out.append(f"Opus prompts among the scored calls: {mix}.")
         if len(card.get("jev_rules", {})) > 1:
             mix = ", ".join(f"{v} {n}" for v, n in sorted(card["jev_rules"].items()))
             out.append(f"Jev's rules among the scored calls: {mix}.")
+        if len(card.get("kairos_rules", {})) > 1:
+            mix = ", ".join(f"{v} {n}" for v, n in sorted(card["kairos_rules"].items()))
+            out.append(f"Kairos's rules among the scored calls: {mix}.")
     groups: dict[tuple[str, str], list[str]] = {}
     for u in card["unscored"]:
         groups.setdefault((u["ticker"], u["reason"]), []).append(u["day"])
@@ -1388,7 +1511,8 @@ def lines(card: dict[str, Any]) -> list[str]:
     out += screen_lines(card.get("screen") or {}, card.get("weeks_first_verdict") or 13)
     w = card["this_week"]
     out.append(
-        f"This week's cost: Jev ${w['jev_usd']:.2f} over {w['days']} day(s); Opus "
+        f"This week's cost: Jev ${w['jev_usd']:.2f} over {w['days']} day(s); Kairos "
+        f"${w.get('kairos_usd') or 0.0:.2f}; Opus "
         f"{w['opus_calls'] + w['opus_whys']} Claude runs on the subscription "
         f"({w['opus_calls']} calls, {w['opus_whys']} whys)."
     )
