@@ -1437,10 +1437,10 @@ def lines(card: dict[str, Any]) -> list[str]:
                 f"Opus {_pct(d['opus'])} a call."
             )
         kp, kd = card.get("kairos_paired") or {}, card.get("kairos_disagreements") or {}
+        first = card.get("weeks_first_verdict") or 13
         for m in KAIROS_AGAINST:
             if m not in kp:
                 continue
-            first = card.get("weeks_first_verdict") or 13
             out += _pair_lines(kp[m], first, f"Kairos against {METHODS[m]}")
             d = kd.get(m) or {}
             if d.get("count"):

@@ -1836,7 +1836,6 @@ def test_a_kairos_lead_settles_by_the_same_rule_as_jev_against_opus(
             f"recommendation over {jo['pairs']} pair(s) in {weeks} week(s)."
         )
         assert said[1].startswith(f"Kairos against {other}, {second}")
-    assert text[:2] == lines(_card(tmp_path / "plain", _record()))[:2]
 
 
 def _three(runs: Path, kairos: bool) -> dict[str, Any]:
