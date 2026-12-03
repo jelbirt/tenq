@@ -17,7 +17,6 @@ from tenq.daily_email import render
 from tenq.jev import KAIROS_USD_PER_M_INPUT
 from tenq.prices import BENCHMARK, Bar, Prices
 from tenq.scorecard import (
-    KAIROS_NOT_FINAL,
     _lead_lines,
     _luck_lines,
     _verdict,
@@ -25,7 +24,6 @@ from tenq.scorecard import (
     current_screen,
     daily_records,
     day_totals,
-    disagreements,
     kairos_paired,
     last_session_of_week,
     ledger_path,
@@ -1735,19 +1733,19 @@ def test_the_card_scores_kairos_the_same_way_beside_jev_and_opus(tmp_path: Path)
     luck = card["paired"]["luck"]
     assert vs_jev["luck"] == pytest.approx(luck * 0.75)
     assert vs_opus["luck"] == pytest.approx(luck * 0.25)
-    assert (
+    said = [t for t in text if t.startswith(("Kairos against", "Where Kairos"))]
+    assert said == [
         "Kairos against Jev, ahead so far: Jev, by 12.00% a recommendation over 1 pair(s) "
-        "in 1 week(s); 9 times in 10, luck alone gives a gap between -19.35% and +19.35% "
-        "at this point."
-    ) in text
-    assert "Where Kairos and Jev disagreed (1): Kairos -4.00%, Jev +8.00% a call." in text
-    assert (
+        "in 1 week(s).",
+        "Kairos against Jev, not settled (too early: 1 of 13 weeks scored): 9 times in 10, "
+        "luck alone gives a gap between -19.35% and +19.35% at this point.",
+        "Where Kairos and Jev disagreed (1): Kairos -4.00%, Jev +8.00% a call.",
         "Kairos against Opus, ahead so far: Kairos, by 4.00% a recommendation over 1 "
-        "pair(s) in 1 week(s); 9 times in 10, luck alone gives a gap between -6.45% and "
-        "+6.45% at this point."
-    ) in text
-    assert "Where Kairos and Opus disagreed (1): Kairos -4.00%, Opus -8.00% a call." in text
-    assert KAIROS_NOT_FINAL in text
+        "pair(s) in 1 week(s).",
+        "Kairos against Opus, not settled (too early: 1 of 13 weeks scored): 9 times in 10, "
+        "luck alone gives a gap between -6.45% and +6.45% at this point.",
+        "Where Kairos and Opus disagreed (1): Kairos -4.00%, Opus -8.00% a call.",
+    ]
     assert not any(t.startswith("Kairos's rules") for t in text)  # one version: no mix
 
 
@@ -1781,8 +1779,7 @@ def test_a_stock_only_kairos_called_is_scored_for_kairos_alone(tmp_path: Path) -
     assert text[0] == "Ahead so far: no recommendation both made has finished yet."
     assert any(t.startswith("Kairos: mean +8.00% a call over 1 ") for t in text)
     assert not any(t.startswith(("Jev: ", "Opus: ")) for t in text)
-    assert "Kairos against Jev: no recommendation both made has finished yet." in text
-    assert KAIROS_NOT_FINAL not in text
+    assert "Kairos against Jev, ahead so far: no recommendation both made has finished yet." in text
 
 
 def test_ledger_rows_written_before_kairos_stay_as_they_are_and_read_as_no_call(
@@ -1801,30 +1798,45 @@ def test_ledger_rows_written_before_kairos_stay_as_they_are_and_read_as_no_call(
     assert card["scored"] == 1 and card["methods"]["jev"]["mean"] == pytest.approx(0.08)
     assert card["methods"]["kairos"]["calls"] == 0 and card["kairos_rules"] == {}
     assert [p["pairs"] for p in card["kairos_paired"].values()] == [0, 0]
-    assert "Kairos against Opus: no recommendation both made has finished yet." in lines(card)
+    assert (
+        "Kairos against Opus, ahead so far: no recommendation both made has finished yet."
+    ) in lines(card)
 
 
-def test_kairos_leads_are_never_settled_however_many_weeks_or_wide_the_gap(
-    tmp_path: Path,
+def _kairos_as_jev(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same rows with Jev's calls given to Kairos and Opus's to Jev, so
+    Kairos faces Jev and Opus with exactly the calls Jev faced Opus with."""
+    return [r | {"kairos": r["jev"], "kairos_score": 0.5, "jev": r["opus"]} for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("weeks", "gap", "settled", "second"),
+    [
+        (13, 0.03, True, "settled: Kairos ahead (a gap this size is unlikely to be luck, "),
+        (12, 0.03, False, "not settled (too early: 12 of 13 weeks scored): 9 times in 10, "),
+        (13, 0.0005, False, "not settled: 9 times in 10, luck alone gives a gap between "),
+    ],
+)
+def test_a_kairos_lead_settles_by_the_same_rule_as_jev_against_opus(
+    tmp_path: Path, weeks: int, gap: float, settled: bool, second: str
 ) -> None:
-    # Kairos buys, Jev and Opus hold: Kairos is ahead of both by about 5% a call
-    rows = [r | {"kairos": "Buy", "kairos_score": 0.5, "jev": "Hold"} for r in _skilled(20, 0.05)]
-    assert paired(rows, CFG, "kairos", "jev")["settled"] == "Kairos"  # it would, if allowed
-    kp = kairos_paired(rows, CFG)
-    for p in kp.values():
-        assert p["weeks"] == 20 and p["weeks"] > CFG.weeks_first_verdict
-        assert p["leader"] == "Kairos" and abs(p["mean"]) > 10 * (p["luck"] or 1)
-        assert p["settled"] is None and p["bar"] is None
+    rows = _skilled(weeks, gap)
+    jo = paired(rows, CFG)
+    assert jo["settled"] == ("Jev" if settled else None)
+    kp = kairos_paired(_kairos_as_jev(rows), CFG)
+    for p in kp.values():  # the same numbers, bar and verdict; only the names differ
+        assert p == jo | {"leader": "Kairos", "settled": "Kairos" if settled else None}
     card = _card(tmp_path, _record())
     card["kairos_paired"] = kp
-    card["kairos_disagreements"] = {m: disagreements(rows, CFG, "kairos", m) for m in kp}
-    said = [t for t in lines(card) if "Kairos" in t and not t.startswith("This week's cost")]
-    assert said[0].startswith("Kairos against Jev, ahead so far: Kairos, by ")
-    assert "over 400 pair(s) in 20 week(s); 9 times in 10, luck alone gives a gap" in said[0]
-    assert said[2].startswith("Kairos against Opus, ahead so far: Kairos, by ")
-    assert said[-1] == KAIROS_NOT_FINAL and len(said) == 5
-    for t in said:
-        assert not any(w in t.lower() for w in ("settle", "winner", "won"))
+    text = lines(card)
+    for other in ("Jev", "Opus"):
+        said = [t for t in text if t.startswith(f"Kairos against {other}, ")]
+        assert said[0] == (
+            f"Kairos against {other}, ahead so far: Kairos, by {jo['mean'] * 100:.2f}% a "
+            f"recommendation over {jo['pairs']} pair(s) in {weeks} week(s)."
+        )
+        assert said[1].startswith(f"Kairos against {other}, {second}")
+    assert text[:2] == lines(_card(tmp_path / "plain", _record()))[:2]
 
 
 def _three(runs: Path, kairos: bool) -> dict[str, Any]:
@@ -1904,8 +1916,8 @@ def test_with_jev_and_opus_scored_but_no_kairos_call_finished(tmp_path: Path) ->
     text = lines(card)
     said = [t for t in text if "Kairos" in t and not t.startswith("This week's cost")]
     assert said == [
-        "Kairos against Jev: no recommendation both made has finished yet.",
-        "Kairos against Opus: no recommendation both made has finished yet.",
+        "Kairos against Jev, ahead so far: no recommendation both made has finished yet.",
+        "Kairos against Opus, ahead so far: no recommendation both made has finished yet.",
     ]
     assert "; Kairos $0.00; " in text[-1]
 

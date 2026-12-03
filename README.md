@@ -121,14 +121,12 @@ check runs never do. The scorecard never holds back the email: if it fails, the 
 and goes out. `uv run python -m tenq.scorecard` prints the current card without saving anything:
 only the daily workflow writes the ledger.
 
-Kairos's calls are scored the same way, from its first record (2026-11-19), so its first call
-finishes about 2026-12-18. The card sets Kairos against Jev and against Opus on the calls each
-pair both made, with the same math: who is ahead so far, the 90% luck range and the days the
-two disagreed. Those two leads are never settled, at any week count or gap (decided
-2026-12-02). The settle bar keeps the chance that luck alone settles a lead to about 1 in 10
-for one comparison read every week; three comparisons would raise it to as much as 3 in 10,
-and raising the bar would mean new settings and a new ledger. So Jev against Opus stays the
-one comparison that can settle, and Kairos's leads are for watching.
+Kairos's calls are scored the same way, from its first record (2026-11-19), so its first calls
+finish on 2026-12-18. The card sets Kairos against Jev and against Opus on the calls each pair
+both made, with the same math and the same settle rule as Jev against Opus: who is ahead so far,
+the 90% luck range, whether the lead is settled and the days the two disagreed. All three
+methods are compared on equal terms over time, to find which does best and why. Jev against
+Opus stays the card's first lines.
 
 The card also checks the screen, on prices alone. Check 1: do the stocks that pass move more, up
 or down against QQQ over the 20 sessions, than those left out that day? Check 2: are Jev's,

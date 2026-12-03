@@ -29,13 +29,10 @@ have scored.
 Kairos is scored the same way as Jev and Opus, from its first record
 (2026-11-19) on, and ranked by its rules score as Jev is. It is set against
 Jev and against Opus on the calls each pair both made, with the same math:
-who is ahead so far and the 90% luck range. Those two leads are never
-settled, at any week count or gap (Jake's decision of 2026-12-02): one
-comparison read weekly keeps the chance of luck crowning a leader to about
-1 in 10, three would raise it to as much as 3 in 10, and raising the bar
-would mean new settings and a new ledger. Jev against Opus stays the one
-comparison that can settle. A row written before Kairos was scored has no
-Kairos fields and counts as Kairos having made no call.
+who is ahead so far, the 90% luck range and the same settle rule, so all
+three methods are compared on equal terms. Jev against Opus stays the
+card's first lines. A row written before Kairos was scored has no Kairos
+fields and counts as Kairos having made no call.
 
 The screen gets two checks of its own, on days it chose the stocks (not on a
 watchlist day or a day it failed). Both set each day's stocks only against the
@@ -98,11 +95,8 @@ CALLS = ("Buy", "Hold", "Sell", "Short")
 METHODS = {"jev": "Jev", "opus": "Opus", "kairos": "Kairos"}
 # The methods whose calls come from the rules: each is ranked by its rules score.
 RULES_SCORED = ("jev", "kairos")
-# Kairos is set against each of these on the calls both made. Jake decided on
-# 2026-12-02 that these two leads are shown but never settled, at any week
-# count or gap: the settle bar keeps the chance of luck crowning a leader to
-# about 1 in 10 for one comparison read weekly, and with three comparisons
-# that rises to as much as 3 in 10. Only Jev against Opus can settle.
+# Kairos is set against each of these on the calls both made, exactly as Jev
+# is set against Opus.
 KAIROS_AGAINST = ("jev", "opus")
 # The screen's result key for each group, in the order a ticker is looked up.
 # Check 1 sets the stocks that passed against those that did not; check 2 sets
@@ -828,15 +822,11 @@ def paired(
     cfg: ScoreConfig,
     first: str = "jev",
     second: str = "opus",
-    *,
-    settles: bool = True,
 ) -> dict[str, Any]:
     """`first` less `second` (Jev less Opus unless told otherwise) on the calls
     both made: the gap so far, who leads, the gap luck alone could give (a 90%
     range around zero) and, once enough weeks are scored, whether the lead is
-    settled. A gap that rounds to 0.00% on the card has no leader. Without
-    `settles` the lead is never settled and there is no settle bar: see
-    KAIROS_AGAINST."""
+    settled. A gap that rounds to 0.00% on the card has no leader."""
     pairs = [
         (cfg.weights[r[first]] - cfg.weights[r[second]], r)
         for r in rows
@@ -855,20 +845,20 @@ def paired(
         "mean": mean,
         "se": se,
         "luck": None if not se else t95(len(by_day) - 1) * se,
-        "bar": None if not se or not settles else cfg.settled_bar * se,
+        "bar": None if not se else cfg.settled_bar * se,
         "leader": None if level else METHODS[first if (mean or 0.0) > 0 else second],
         "settled": None,
     }
     enough = weeks >= cfg.weeks_first_verdict
-    if settles and out["leader"] and se and enough and abs(mean or 0.0) >= cfg.settled_bar * se:
+    if out["leader"] and se and enough and abs(mean or 0.0) >= cfg.settled_bar * se:
         out["settled"] = out["leader"]
     return out
 
 
 def kairos_paired(rows: Sequence[dict[str, Any]], cfg: ScoreConfig) -> dict[str, dict[str, Any]]:
     """Kairos against each method in KAIROS_AGAINST, as `paired` sets Jev
-    against Opus, but never settled and with no settle bar."""
-    return {m: paired(rows, cfg, "kairos", m, settles=False) for m in KAIROS_AGAINST}
+    against Opus, settle rule included."""
+    return {m: paired(rows, cfg, "kairos", m) for m in KAIROS_AGAINST}
 
 
 def disagreements(
@@ -1226,7 +1216,13 @@ def _lead_lines(p: dict[str, Any], first: int) -> list[str]:
     if not p["pairs"]:
         return ["Ahead so far: no recommendation both made has finished yet."]
     gap = abs(p["mean"] or 0.0)
-    out = [f"Ahead so far: {_ahead(p)} over {p['pairs']} pair(s) in {p['weeks']} week(s)."]
+    if p["leader"]:
+        lead = f"{p['leader']}, by {gap * 100:.2f}% a recommendation"
+    elif p.get("differ"):
+        lead = "neither, level (under 0.01% apart)"
+    else:
+        lead = "neither, level"
+    out = [f"Ahead so far: {lead} over {p['pairs']} pair(s) in {p['weeks']} week(s)."]
     if p["settled"]:
         out.append(
             f"Settled: {p['settled']} ahead (a gap this size is unlikely to be luck, "
@@ -1259,42 +1255,10 @@ def _lead_lines(p: dict[str, Any], first: int) -> list[str]:
     return out
 
 
-def _ahead(p: dict[str, Any]) -> str:
-    """Who is ahead in a pair, as `_lead_lines` says it."""
-    if p["leader"]:
-        return f"{p['leader']}, by {abs(p['mean'] or 0.0) * 100:.2f}% a recommendation"
-    return "neither, level (under 0.01% apart)" if p.get("differ") else "neither, level"
-
-
-# shown once a Kairos comparison has a finished pair; see KAIROS_AGAINST
-KAIROS_NOT_FINAL = (
-    "Kairos's leads are for watching only: they are never called final, at any week "
-    "count or gap, since with three comparisons read every week luck alone would too "
-    "often make a lead look real."
-)
-
-
-def _kairos_lines(p: dict[str, Any], other: str) -> list[str]:
-    """Kairos against `other` (a method's name) in one line: who is ahead so
-    far and how big a gap luck alone could give. Never whether the lead is
-    final: see KAIROS_AGAINST."""
-    head = f"Kairos against {other}"
-    if not p["pairs"]:
-        return [f"{head}: no recommendation both made has finished yet."]
-    if not p.get("differ"):
-        luck = "the two have not disagreed on a finished call yet"
-    elif p["luck"] is None:
-        luck = "too few days scored to size luck yet"
-    else:
-        size = p["luck"] * 100
-        luck = (
-            f"9 times in 10, luck alone gives a gap between -{size:.2f}% and "
-            f"+{size:.2f}% at this point"
-        )
-    return [
-        f"{head}, ahead so far: {_ahead(p)} over {p['pairs']} pair(s) in "
-        f"{p['weeks']} week(s); {luck}."
-    ]
+def _pair_lines(p: dict[str, Any], first: int, name: str) -> list[str]:
+    """A pair other than Jev against Opus, in `_lead_lines`'s words, each line
+    opening with the pair's name so the three comparisons read alike."""
+    return [f"{name}, {t[0].lower()}{t[1:]}" for t in _lead_lines(p, first)]
 
 
 def _size(x: Any) -> str:
@@ -1476,15 +1440,14 @@ def lines(card: dict[str, Any]) -> list[str]:
         for m in KAIROS_AGAINST:
             if m not in kp:
                 continue
-            out += _kairos_lines(kp[m], METHODS[m])
+            first = card.get("weeks_first_verdict") or 13
+            out += _pair_lines(kp[m], first, f"Kairos against {METHODS[m]}")
             d = kd.get(m) or {}
             if d.get("count"):
                 out.append(
                     f"Where Kairos and {METHODS[m]} disagreed ({d['count']}): Kairos "
                     f"{_pct(d['kairos'])}, {METHODS[m]} {_pct(d[m])} a call."
                 )
-        if any(p.get("pairs") for p in kp.values()):
-            out.append(KAIROS_NOT_FINAL)
         if len(card["call_prompts"]) > 1:
             mix = ", ".join(f"{v} {n}" for v, n in sorted(card["call_prompts"].items()))
             out.append(f"Opus prompts among the scored calls: {mix}.")
